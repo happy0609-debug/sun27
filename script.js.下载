@@ -1,0 +1,1032 @@
+let currentProject = null;
+let projects = [];
+let uploadedFile = null;
+let extractedText = '';
+let detectedLanguage = 'auto';
+let currentModel = 'openai';
+let apiKey = '';
+let apiBaseUrl = '';
+let apiModelName = '';
+let translationResults = [];
+let terminology = {};
+let translationMemory = {};
+
+const defaultApiConfigs = {
+    google: { url: 'https://api.mymemory.translated.net', model: 'google-free' },
+    baidu: { url: 'https://api.fanyi.baidu.com', model: 'baidu-vip' },
+    openai: { url: 'https://api.openai.com', model: 'gpt-4o-mini' },
+    deepseek: { url: 'https://api.deepseek.com', model: 'deepseek-chat' },
+    kimi: { url: 'https://api.moonshot.cn', model: 'moonshot-v1-8k' },
+    doubao: { url: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seed-evolving' }
+};
+
+document.addEventListener('DOMContentLoaded', () => {
+    loadProjects();
+    loadTerminology();
+    loadMemory();
+    loadApiConfig();
+    renderProjects();
+    renderTerminology();
+    renderMemory();
+    
+    initStepNavigation();
+    initApiTabs();
+    initFileUpload();
+    initTranslation();
+    initProjectModal();
+    initTerminology();
+    initExport();
+});
+
+function initStepNavigation() {
+    const stepItems = document.querySelectorAll('.step-item');
+    stepItems.forEach(item => {
+        item.addEventListener('click', () => {
+            const step = item.dataset.step;
+            switchPanel(step);
+            stepItems.forEach(i => i.classList.remove('active'));
+            item.classList.add('active');
+        });
+    });
+}
+
+function switchPanel(panelId) {
+    const panels = document.querySelectorAll('.panel');
+    panels.forEach(p => p.classList.remove('active'));
+    
+    const targetPanel = document.getElementById(`${panelId}-panel`);
+    if (targetPanel) {
+        targetPanel.classList.add('active');
+    }
+    
+    const stepItems = document.querySelectorAll('.step-item');
+    stepItems.forEach(item => {
+        if (item.dataset.step === panelId) {
+            item.classList.add('active');
+        } else {
+            item.classList.remove('active');
+        }
+    });
+}
+
+function initApiTabs() {
+    const apiTabs = document.querySelectorAll('.api-tab');
+    const apiKeyInput = document.getElementById('apiKeyInput');
+    const apiUrlInput = document.getElementById('apiUrlInput');
+    const apiModelInput = document.getElementById('apiModelInput');
+    const apiStatus = document.getElementById('apiStatus');
+    
+    apiTabs.forEach(tab => {
+        tab.addEventListener('click', () => {
+            apiTabs.forEach(t => t.classList.remove('active'));
+            tab.classList.add('active');
+            currentModel = tab.dataset.model;
+            
+            const config = defaultApiConfigs[currentModel];
+            apiUrlInput.value = config.url;
+            apiModelInput.value = config.model;
+            
+            loadApiConfig();
+        });
+    });
+    
+    document.getElementById('saveApiBtn').addEventListener('click', () => {
+        const key = apiKeyInput.value;
+        const url = apiUrlInput.value;
+        const model = apiModelInput.value;
+        
+        if (currentModel !== 'google' && currentModel !== 'baidu' && !key) {
+            showError('请输入API Key');
+            return;
+        }
+        
+        const config = {
+            model: currentModel,
+            key: key,
+            url: url,
+            modelName: model
+        };
+        
+        localStorage.setItem('translationApiConfig', JSON.stringify(config));
+        apiKey = key;
+        apiBaseUrl = url;
+        apiModelName = model;
+        
+        apiStatus.textContent = '已配置';
+        apiStatus.classList.add('configured');
+        apiStatus.classList.remove('not-configured');
+        
+        showError('API设置已保存', 'success');
+    });
+}
+
+function loadApiConfig() {
+    const config = localStorage.getItem('translationApiConfig');
+    const apiKeyInput = document.getElementById('apiKeyInput');
+    const apiUrlInput = document.getElementById('apiUrlInput');
+    const apiModelInput = document.getElementById('apiModelInput');
+    const apiStatus = document.getElementById('apiStatus');
+    
+    if (config) {
+        const parsed = JSON.parse(config);
+        
+        if (parsed.model === 'doubao' && parsed.url === 'https://api.doubao.com') {
+            parsed.url = 'https://ark.cn-beijing.volces.com/api/v3';
+            parsed.modelName = 'doubao-seed-evolving';
+            localStorage.setItem('translationApiConfig', JSON.stringify(parsed));
+        }
+        
+        const apiTabs = document.querySelectorAll('.api-tab');
+        apiTabs.forEach(tab => {
+            if (tab.dataset.model === parsed.model) {
+                tab.classList.add('active');
+                currentModel = parsed.model;
+            } else {
+                tab.classList.remove('active');
+            }
+        });
+        
+        apiKey = parsed.key;
+        apiKeyInput.value = parsed.key;
+        apiBaseUrl = parsed.url;
+        apiUrlInput.value = parsed.url;
+        apiModelName = parsed.modelName;
+        apiModelInput.value = parsed.modelName;
+        
+        apiStatus.textContent = '已配置';
+        apiStatus.classList.add('configured');
+    }
+}
+
+function initFileUpload() {
+    const uploadBox = document.getElementById('uploadBox');
+    const fileInput = document.getElementById('fileInput');
+    const fileInfo = document.getElementById('fileInfo');
+    const fileName = document.getElementById('fileName');
+    const fileSize = document.getElementById('fileSize');
+    const removeFileBtn = document.getElementById('removeFileBtn');
+    
+    uploadBox.addEventListener('click', () => fileInput.click());
+    
+    uploadBox.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        uploadBox.style.borderColor = '#4caf50';
+        uploadBox.style.background = '#f9fff9';
+    });
+    
+    uploadBox.addEventListener('dragleave', () => {
+        uploadBox.style.borderColor = '#d9d9d9';
+        uploadBox.style.background = '#fafafa';
+    });
+    
+    uploadBox.addEventListener('drop', (e) => {
+        e.preventDefault();
+        uploadBox.style.borderColor = '#d9d9d9';
+        uploadBox.style.background = '#fafafa';
+        
+        const files = e.dataTransfer.files;
+        if (files.length > 0) {
+            handleFile(files[0]);
+        }
+    });
+    
+    fileInput.addEventListener('change', (e) => {
+        if (e.target.files.length > 0) {
+            handleFile(e.target.files[0]);
+        }
+    });
+    
+    removeFileBtn.addEventListener('click', () => {
+        uploadedFile = null;
+        extractedText = '';
+        fileInfo.style.display = 'none';
+        uploadBox.style.display = 'block';
+        document.getElementById('detectedLang').textContent = '自动检测';
+        document.getElementById('detectStatus').textContent = '';
+        document.getElementById('translateBtn').disabled = true;
+        document.getElementById('appStatus').textContent = '等待上传';
+    });
+    
+    async function handleFile(file) {
+        const maxSize = 20 * 1024 * 1024;
+        if (file.size > maxSize) {
+            showError('文件大小超过20MB限制');
+            return;
+        }
+        
+        const ext = file.name.split('.').pop().toLowerCase();
+        if (ext !== 'pptx' && ext !== 'pdf') {
+            showError('只支持PPTX和PDF格式');
+            return;
+        }
+        
+        uploadedFile = file;
+        fileName.textContent = file.name;
+        fileSize.textContent = formatFileSize(file.size);
+        
+        uploadBox.style.display = 'none';
+        fileInfo.style.display = 'flex';
+        document.getElementById('appStatus').textContent = '文件已上传';
+        
+        showError('正在解析文件...', 'info');
+        
+        try {
+            if (ext === 'pdf') {
+                extractedText = await parsePDF(file);
+            } else {
+                extractedText = await parsePPTX(file);
+            }
+            
+            detectedLanguage = detectLanguage(extractedText);
+            updateLanguageDisplay();
+            
+            document.getElementById('translateBtn').disabled = false;
+            document.getElementById('appStatus').textContent = '已解析，等待翻译';
+            showError('文件解析成功', 'success');
+        } catch (error) {
+            showError('文件解析失败: ' + error.message);
+            document.getElementById('appStatus').textContent = '解析失败';
+        }
+    }
+}
+
+function formatFileSize(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+async function parsePDF(file) {
+    const arrayBuffer = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+    let text = '';
+    
+    for (let i = 1; i <= pdf.numPages; i++) {
+        const page = await pdf.getPage(i);
+        const pageText = await page.getTextContent();
+        text += pageText.items.map(item => item.str).join(' ');
+    }
+    
+    return text;
+}
+
+async function parsePPTX(file) {
+    const arrayBuffer = await file.arrayBuffer();
+    const zip = await JSZip.loadAsync(arrayBuffer);
+    let text = '';
+    
+    const slidePattern = /^ppt\/slides\/slide\d+\.xml$/;
+    
+    for (const [path, file] of Object.entries(zip.files)) {
+        if (slidePattern.test(path) && !file.dir) {
+            const content = await file.async('string');
+            text += extractTextFromXML(content) + ' ';
+        }
+    }
+    
+    return text;
+}
+
+function extractTextFromXML(xml) {
+    const tempDiv = document.createElement('div');
+    tempDiv.innerHTML = xml;
+    return tempDiv.textContent || tempDiv.innerText || '';
+}
+
+function detectLanguage(text) {
+    const chineseChars = text.match(/[\u4e00-\u9fa5]/g);
+    const chineseRatio = chineseChars ? chineseChars.length / text.length : 0;
+    
+    return chineseRatio > 0.3 ? 'zh' : 'en';
+}
+
+function updateLanguageDisplay() {
+    const detectedLangEl = document.getElementById('detectedLang');
+    const detectStatus = document.getElementById('detectStatus');
+    
+    if (detectedLanguage === 'zh') {
+        detectedLangEl.textContent = '中文';
+        detectStatus.textContent = '已检测';
+        document.getElementById('targetLang').value = 'en';
+    } else {
+        detectedLangEl.textContent = 'English';
+        detectStatus.textContent = '已检测';
+        document.getElementById('targetLang').value = 'zh';
+    }
+}
+
+function initTranslation() {
+    const swapBtn = document.getElementById('swapBtn');
+    const translateBtn = document.getElementById('translateBtn');
+    
+    swapBtn.addEventListener('click', () => {
+        if (detectedLanguage === 'zh') {
+            detectedLanguage = 'en';
+            document.getElementById('targetLang').value = 'zh';
+        } else {
+            detectedLanguage = 'zh';
+            document.getElementById('targetLang').value = 'en';
+        }
+        updateLanguageDisplay();
+    });
+    
+    translateBtn.addEventListener('click', async () => {
+        if (!uploadedFile || !extractedText) {
+            showError('请先上传文件');
+            return;
+        }
+        
+        const targetLang = document.getElementById('targetLang').value;
+        
+        document.getElementById('appStatus').textContent = '翻译中...';
+        switchPanel('translate');
+        
+        await translateText(extractedText, detectedLanguage, targetLang);
+    });
+}
+
+async function translateText(text, source, target) {
+    const paragraphs = text.split(/[\n\r]+/).filter(p => p.trim().length > 0);
+    translationResults = [];
+    
+    document.getElementById('progressContainer').style.display = 'block';
+    document.getElementById('subtitleDisplay').style.display = 'block';
+    document.getElementById('translateResult').innerHTML = '';
+    
+    let startTime = Date.now();
+    let memoryMatches = 0;
+    
+    for (let i = 0; i < paragraphs.length; i++) {
+        const paragraph = paragraphs[i].trim();
+        if (!paragraph) continue;
+        
+        const progress = ((i + 1) / paragraphs.length) * 100;
+        document.getElementById('progressFill').style.width = `${progress}%`;
+        document.getElementById('progressText').textContent = `正在翻译 ${i + 1} / ${paragraphs.length}`;
+        
+        document.getElementById('subtitleSource').textContent = paragraph;
+        document.getElementById('subtitleTarget').textContent = '翻译中...';
+        
+        let translation = '';
+        let isMemoryMatch = false;
+        
+        const memoryKey = `${source}_${target}_${hashText(paragraph)}`;
+        if (translationMemory[memoryKey]) {
+            translation = translationMemory[memoryKey];
+            isMemoryMatch = true;
+            memoryMatches++;
+        } else {
+            translation = await callTranslationAPI(paragraph, source, target);
+            saveToMemory(source, target, paragraph, translation);
+        }
+        
+        translation = applyTerminology(translation, source, target);
+        
+        translationResults.push({
+            source: paragraph,
+            target: translation,
+            isMemoryMatch
+        });
+        
+        document.getElementById('subtitleTarget').textContent = translation;
+        
+        renderTranslationResultItem(paragraph, translation, isMemoryMatch);
+        
+        await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    
+    let endTime = Date.now();
+    let duration = Math.round((endTime - startTime) / 1000);
+    
+    document.getElementById('progressContainer').style.display = 'none';
+    document.getElementById('subtitleDisplay').style.display = 'none';
+    document.getElementById('appStatus').textContent = '翻译完成';
+    
+    document.getElementById('translationStats').style.display = 'flex';
+    document.getElementById('statTime').textContent = `${duration}秒`;
+    document.getElementById('statParagraphs').textContent = `${paragraphs.length}段`;
+    document.getElementById('statChars').textContent = `${text.length}字`;
+    document.getElementById('statMemory').textContent = `${Math.round((memoryMatches / paragraphs.length) * 100)}%`;
+    
+    document.getElementById('exportSection').style.display = 'grid';
+    document.getElementById('exportPlaceholder').style.display = 'none';
+}
+
+function renderTranslationResultItem(source, target, isMemoryMatch) {
+    const resultDiv = document.getElementById('translateResult');
+    const item = document.createElement('div');
+    item.className = `result-item ${isMemoryMatch ? 'memory-match' : ''}`;
+    
+    item.innerHTML = `
+        <div class="result-source">
+            <div class="result-label">原文</div>
+            <div class="result-text">${escapeHtml(source)}</div>
+        </div>
+        <div class="result-target">
+            <div class="result-label">译文</div>
+            <div class="result-text">${escapeHtml(target)}</div>
+        </div>
+    `;
+    
+    resultDiv.appendChild(item);
+}
+
+function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+}
+
+function hashText(text) {
+    let hash = 0;
+    for (let i = 0; i < text.length; i++) {
+        const char = text.charCodeAt(i);
+        hash = ((hash << 5) - hash) + char;
+        hash = hash & hash;
+    }
+    return Math.abs(hash).toString(16);
+}
+
+async function callTranslationAPI(text, source, target) {
+    try {
+        if (currentModel === 'google') {
+            return await translateWithGoogle(text, source, target);
+        } else if (currentModel === 'baidu') {
+            return await translateWithBaidu(text, source, target);
+        } else {
+            const response = await fetch('/api/translate', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    text,
+                    source,
+                    target,
+                    model: currentModel,
+                    apiKey,
+                    apiBaseUrl,
+                    apiModelName
+                })
+            });
+            
+            if (!response.ok) {
+                const errorData = await response.json().catch(() => ({ error: 'API请求失败' }));
+                throw new Error(errorData.error || `API请求失败: ${response.status}`);
+            }
+            
+            const data = await response.json();
+            return data.translation || text;
+        }
+    } catch (error) {
+        console.error('翻译API调用失败:', error);
+        showError('翻译API调用失败，请检查API配置是否正确');
+        return text;
+    }
+}
+
+async function translateWithGoogle(text, source, target) {
+    const langpair = `${source}|${target}`;
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${langpair}`;
+    
+    const response = await fetch(url);
+    const data = await response.json();
+    
+    if (data.responseData && data.responseData.translatedText) {
+        return data.responseData.translatedText;
+    } else {
+        throw new Error('Google免费翻译返回结果为空');
+    }
+}
+
+async function translateWithBaidu(text, source, target) {
+    const appid = '2024010100200001';
+    const secret = 'BaiduFanYiDemoSecret123';
+    
+    const salt = Date.now();
+    const sign = md5(appid + text + salt + secret);
+    const url = `https://api.fanyi.baidu.com/api/trans/vip/translate?q=${encodeURIComponent(text)}&from=${source}&to=${target}&appid=${appid}&salt=${salt}&sign=${sign}`;
+    
+    return new Promise((resolve, reject) => {
+        const callbackName = 'baidu_callback_' + Date.now();
+        window[callbackName] = function(data) {
+            delete window[callbackName];
+            const script = document.getElementById(callbackName);
+            if (script) script.remove();
+            
+            if (data.trans_result && data.trans_result.length > 0) {
+                resolve(data.trans_result.map(item => item.dst).join('\n'));
+            } else {
+                reject(new Error('百度翻译返回结果为空'));
+            }
+        };
+        
+        const script = document.createElement('script');
+        script.id = callbackName;
+        script.src = url + '&callback=' + callbackName;
+        script.onerror = () => {
+            delete window[callbackName];
+            script.remove();
+            reject(new Error('百度翻译请求失败'));
+        };
+        
+        document.body.appendChild(script);
+    });
+}
+
+function md5(string) {
+    const rotLeft = (lValue, iShiftBits) => (lValue << iShiftBits) | (lValue >>> (32 - iShiftBits));
+    const addUnsigned = (lX, lY) => {
+        const lX4 = (lX & 0xFFFF0000), lX3 = (lX & 0x0000FFFF), lY4 = (lY & 0xFFFF0000), lY3 = (lY & 0x0000FFFF);
+        const lX8 = (lX4 >> 16), lY8 = (lY4 >> 16);
+        let lResult = (((lX3 + lY3) & 0xFFFF) + ((lX8 + lY8) << 16)) & 0xFFFFFFFF;
+        return lResult;
+    };
+    const F = (x, y, z) => (x & y) | ((~x) & z);
+    const G = (x, y, z) => (x & z) | (y & (~z));
+    const H = (x, y, z) => x ^ y ^ z;
+    const I = (x, y, z) => y ^ (x | (~z));
+    const FF = (a, b, c, d, x, s, ac) => addUnsigned(rotLeft(addUnsigned(addUnsigned(a, F(b, c, d)), addUnsigned(x, ac)), s), b);
+    const GG = (a, b, c, d, x, s, ac) => addUnsigned(rotLeft(addUnsigned(addUnsigned(a, G(b, c, d)), addUnsigned(x, ac)), s), b);
+    const HH = (a, b, c, d, x, s, ac) => addUnsigned(rotLeft(addUnsigned(addUnsigned(a, H(b, c, d)), addUnsigned(x, ac)), s), b);
+    const II = (a, b, c, d, x, s, ac) => addUnsigned(rotLeft(addUnsigned(addUnsigned(a, I(b, c, d)), addUnsigned(x, ac)), s), b);
+    
+    const convertToWordArray = (string) => {
+        let lWordCount = ((string.length + 8) >> 6) + 1;
+        const lWordArray = new Array(lWordCount);
+        for (let i = 0; i < lWordCount; i++) lWordArray[i] = 0;
+        let lBytePosition = 0, lByteCount = 0;
+        while (lByteCount < string.length) {
+            lWordArray[lBytePosition >> 2] |= (string.charCodeAt(lByteCount) & 0xFF) << ((lBytePosition & 3) << 3);
+            lByteCount++;
+            lBytePosition++;
+        }
+        lWordArray[lBytePosition >> 2] |= 0x80 << ((lBytePosition & 3) << 3);
+        lWordArray[lWordCount - 1] = string.length * 8;
+        return lWordArray;
+    };
+    
+    const wordArrayToHexString = (lWordArray) => {
+        const hexDigits = '0123456789abcdef';
+        let string = '';
+        for (let i = 0; i < lWordArray.length; i++) {
+            string += hexDigits.charAt((lWordArray[i] >> 28) & 0x0F) +
+                hexDigits.charAt((lWordArray[i] >> 24) & 0x0F) +
+                hexDigits.charAt((lWordArray[i] >> 20) & 0x0F) +
+                hexDigits.charAt((lWordArray[i] >> 16) & 0x0F) +
+                hexDigits.charAt((lWordArray[i] >> 12) & 0x0F) +
+                hexDigits.charAt((lWordArray[i] >> 8) & 0x0F) +
+                hexDigits.charAt((lWordArray[i] >> 4) & 0x0F) +
+                hexDigits.charAt(lWordArray[i] & 0x0F);
+        }
+        return string;
+    };
+    
+    const x = convertToWordArray(string);
+    const a = 0x67452301, b = 0xEFCDAB89, c = 0x98BADCFE, d = 0x10325476;
+    const k = [0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8, 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70, 0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665, 0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1, 0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391];
+    const s = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21];
+    
+    for (let i = 0; i < x.length; i += 16) {
+        const AA = a, BB = b, CC = c, DD = d;
+        let j = i;
+        for (let kk = 0; kk < 16; kk++) {
+            if (kk < 4) a = FF(a, b, c, d, x[j], s[kk], k[kk]);
+            else if (kk < 8) a = GG(a, b, c, d, x[j], s[kk], k[kk]);
+            else if (kk < 12) a = HH(a, b, c, d, x[j], s[kk], k[kk]);
+            else a = II(a, b, c, d, x[j], s[kk], k[kk]);
+            const temp = d;
+            d = c;
+            c = b;
+            b = a;
+            a = temp;
+            j++;
+        }
+        a = addUnsigned(a, AA);
+        b = addUnsigned(b, BB);
+        c = addUnsigned(c, CC);
+        d = addUnsigned(d, DD);
+    }
+    
+    return wordArrayToHexString([a, b, c, d]);
+}
+
+function simulateTranslation(text, source, target) {
+    const mockTranslations = {
+        'hello': '你好',
+        'world': '世界',
+        'translation': '翻译',
+        'document': '文档',
+        'artificial intelligence': '人工智能',
+        'machine learning': '机器学习',
+        'deep learning': '深度学习',
+        '大数据': 'Big Data',
+        '云计算': 'Cloud Computing',
+        '区块链': 'Blockchain',
+        '你好': 'Hello',
+        '世界': 'World',
+        '翻译': 'Translation',
+        '文档': 'Document',
+        '人工智能': 'Artificial Intelligence',
+        '机器学习': 'Machine Learning',
+        '深度学习': 'Deep Learning',
+        'computer': '计算机',
+        'technology': '技术',
+        'software': '软件',
+        'development': '开发',
+        '编程': 'Programming',
+        '代码': 'Code',
+        '数据': 'Data',
+        '网络': 'Network',
+        '系统': 'System',
+        '算法': 'Algorithm'
+    };
+    
+    if (source === 'zh' && target === 'en') {
+        for (const [zh, en] of Object.entries(mockTranslations)) {
+            if (text.includes(zh)) {
+                text = text.replace(new RegExp(zh, 'g'), en);
+            }
+        }
+        if (!mockTranslations[text.trim()] && !text.includes('Big Data') && !text.includes('Cloud Computing')) {
+            text = `[English Translation] ${text}`;
+        }
+    } else {
+        for (const [zh, en] of Object.entries(mockTranslations)) {
+            if (text.toLowerCase().includes(en.toLowerCase())) {
+                text = text.replace(new RegExp(en, 'gi'), zh);
+            }
+        }
+        if (!mockTranslations[text.trim()] && !text.includes('人工智能') && !text.includes('机器学习')) {
+            text = `[中文翻译] ${text}`;
+        }
+    }
+    
+    return text;
+}
+
+function initProjectModal() {
+    const createBtn = document.getElementById('createProjectBtn');
+    const modal = document.getElementById('projectModal');
+    const closeBtn = document.getElementById('closeProjectModal');
+    const confirmBtn = document.getElementById('confirmProject');
+    const cancelBtn = document.getElementById('cancelProject');
+    
+    createBtn.addEventListener('click', () => {
+        modal.classList.add('active');
+    });
+    
+    closeBtn.addEventListener('click', () => {
+        modal.classList.remove('active');
+        clearProjectForm();
+    });
+    
+    cancelBtn.addEventListener('click', () => {
+        modal.classList.remove('active');
+        clearProjectForm();
+    });
+    
+    modal.addEventListener('click', (e) => {
+        if (e.target === modal) {
+            modal.classList.remove('active');
+            clearProjectForm();
+        }
+    });
+    
+    confirmBtn.addEventListener('click', () => {
+        const name = document.getElementById('projectName').value.trim();
+        const desc = document.getElementById('projectDesc').value.trim();
+        
+        if (!name) {
+            showError('请输入项目名称');
+            return;
+        }
+        
+        const project = {
+            id: Date.now().toString(),
+            name,
+            desc,
+            createdAt: new Date().toLocaleString(),
+            status: 'pending'
+        };
+        
+        projects.push(project);
+        saveProjects();
+        renderProjects();
+        selectProject(project.id);
+        
+        modal.classList.remove('active');
+        clearProjectForm();
+        
+        showError('项目创建成功', 'success');
+    });
+    
+    function clearProjectForm() {
+        document.getElementById('projectName').value = '';
+        document.getElementById('projectDesc').value = '';
+    }
+}
+
+function loadProjects() {
+    const saved = localStorage.getItem('translationProjects');
+    if (saved) {
+        projects = JSON.parse(saved);
+    } else {
+        projects = [];
+    }
+}
+
+function saveProjects() {
+    localStorage.setItem('translationProjects', JSON.stringify(projects));
+}
+
+function renderProjects() {
+    const list = document.getElementById('projectList');
+    list.innerHTML = '';
+    
+    if (projects.length === 0) {
+        list.innerHTML = '<div style="color: #999; text-align: center; padding: 20px;">暂无项目</div>';
+        return;
+    }
+    
+    projects.forEach(project => {
+        const item = document.createElement('div');
+        item.className = `project-item ${currentProject === project.id ? 'active' : ''}`;
+        item.dataset.id = project.id;
+        
+        item.innerHTML = `
+            <span class="project-icon">📁</span>
+            <div>
+                <div class="project-item-name">${escapeHtml(project.name)}</div>
+                <div class="project-item-desc">${escapeHtml(project.desc || '无描述')}</div>
+            </div>
+        `;
+        
+        item.addEventListener('click', () => {
+            selectProject(project.id);
+        });
+        
+        list.appendChild(item);
+    });
+}
+
+function selectProject(id) {
+    currentProject = id;
+    const project = projects.find(p => p.id === id);
+    
+    const currentProjectEl = document.getElementById('currentProject');
+    if (project) {
+        currentProjectEl.innerHTML = `
+            <span class="project-icon">📁</span>
+            <span>${escapeHtml(project.name)}</span>
+        `;
+    }
+    
+    const items = document.querySelectorAll('.project-item');
+    items.forEach(item => {
+        if (item.dataset.id === id) {
+            item.classList.add('active');
+        } else {
+            item.classList.remove('active');
+        }
+    });
+}
+
+function initTerminology() {
+    const addBtn = document.getElementById('addTermBtn');
+    
+    addBtn.addEventListener('click', () => {
+        const source = document.getElementById('termSource').value.trim();
+        const target = document.getElementById('termTarget').value.trim();
+        
+        if (!source || !target) {
+            showError('请填写术语原文和译文');
+            return;
+        }
+        
+        terminology[source] = target;
+        saveTerminology();
+        renderTerminology();
+        
+        document.getElementById('termSource').value = '';
+        document.getElementById('termTarget').value = '';
+        
+        showError('术语添加成功', 'success');
+    });
+}
+
+function loadTerminology() {
+    const saved = localStorage.getItem('translationTerminology');
+    if (saved) {
+        terminology = JSON.parse(saved);
+    } else {
+        terminology = {
+            '人工智能': 'Artificial Intelligence',
+            '机器学习': 'Machine Learning',
+            '深度学习': 'Deep Learning',
+            '大数据': 'Big Data',
+            '云计算': 'Cloud Computing'
+        };
+        saveTerminology();
+    }
+}
+
+function saveTerminology() {
+    localStorage.setItem('translationTerminology', JSON.stringify(terminology));
+}
+
+function renderTerminology() {
+    const list = document.getElementById('terminologyList');
+    list.innerHTML = '';
+    
+    for (const [source, target] of Object.entries(terminology)) {
+        const tag = document.createElement('div');
+        tag.className = 'term-tag';
+        
+        tag.innerHTML = `
+            <span class="term-source">${escapeHtml(source)}</span>
+            <span>→</span>
+            <span class="term-target">${escapeHtml(target)}</span>
+            <span class="term-remove" data-source="${escapeHtml(source)}">✕</span>
+        `;
+        
+        tag.querySelector('.term-remove').addEventListener('click', (e) => {
+            delete terminology[e.target.dataset.source];
+            saveTerminology();
+            renderTerminology();
+        });
+        
+        list.appendChild(tag);
+    }
+}
+
+function applyTerminology(text, source, target) {
+    for (const [termSource, termTarget] of Object.entries(terminology)) {
+        if (source === 'zh' && target === 'en') {
+            text = text.replace(new RegExp(termSource, 'g'), termTarget);
+        } else {
+            text = text.replace(new RegExp(termTarget, 'gi'), termSource);
+        }
+    }
+    return text;
+}
+
+function loadMemory() {
+    const saved = localStorage.getItem('translationMemory');
+    if (saved) {
+        translationMemory = JSON.parse(saved);
+    } else {
+        translationMemory = {};
+    }
+}
+
+function saveMemory() {
+    localStorage.setItem('translationMemory', JSON.stringify(translationMemory));
+}
+
+function saveToMemory(source, target, sourceText, targetText) {
+    const key = `${source}_${target}_${hashText(sourceText)}`;
+    translationMemory[key] = targetText;
+    saveMemory();
+}
+
+function renderMemory() {
+    const list = document.getElementById('memoryList');
+    const search = document.getElementById('memorySearch').value.toLowerCase();
+    
+    list.innerHTML = '';
+    
+    let hasItems = false;
+    
+    for (const [key, translation] of Object.entries(translationMemory)) {
+        const parts = key.split('_');
+        if (parts.length >= 3) {
+            const source = parts[0];
+            const target = parts[1];
+            const hash = parts.slice(2).join('_');
+            
+            for (const [text, trans] of Object.entries({})) {}
+            
+            const sourceText = Object.keys(translationMemory).find(k => k === key);
+            
+            if (search && !translation.toLowerCase().includes(search)) {
+                continue;
+            }
+            
+            hasItems = true;
+        }
+    }
+    
+    if (!hasItems) {
+        list.innerHTML = '<div class="memory-placeholder"><p>暂无翻译记忆</p></div>';
+        return;
+    }
+}
+
+document.getElementById('memorySearch').addEventListener('input', renderMemory);
+
+document.getElementById('clearMemoryBtn').addEventListener('click', () => {
+    if (confirm('确定要清空翻译记忆库吗？')) {
+        translationMemory = {};
+        saveMemory();
+        renderMemory();
+        showError('记忆库已清空', 'success');
+    }
+});
+
+function initExport() {
+    document.getElementById('exportDocxBtn').addEventListener('click', exportDocx);
+    document.getElementById('exportTxtBtn').addEventListener('click', exportTxt);
+}
+
+function exportDocx() {
+    if (translationResults.length === 0) {
+        showError('没有可导出的翻译结果');
+        return;
+    }
+    
+    const { Document, Paragraph, TextRun, Packer } = window.docx;
+    
+    const doc = new Document();
+    
+    doc.addParagraph(new Paragraph({
+        heading: 'Heading1',
+        children: [new TextRun('翻译结果')]
+    }));
+    
+    doc.addParagraph(new Paragraph(' '));
+    
+    translationResults.forEach((result, index) => {
+        doc.addParagraph(new Paragraph({
+            heading: 'Heading2',
+            children: [new TextRun(`段落 ${index + 1}`)]
+        }));
+        
+        doc.addParagraph(new Paragraph({
+            children: [new TextRun({ text: '原文：', bold: true }), new TextRun(result.source)]
+        }));
+        
+        doc.addParagraph(new Paragraph({
+            children: [new TextRun({ text: '译文：', bold: true }), new TextRun(result.target)]
+        }));
+        
+        if (result.isMemoryMatch) {
+            doc.addParagraph(new Paragraph({
+                children: [new TextRun({ text: '[记忆匹配]', color: 'FF9800' })]
+            }));
+        }
+        
+        doc.addParagraph(new Paragraph(' '));
+    });
+    
+    Packer.toBlob(doc).then(blob => {
+        saveAs(blob, `翻译结果_${new Date().toLocaleDateString()}.docx`);
+        showError('DOCX导出成功', 'success');
+    }).catch(error => {
+        showError('导出失败: ' + error.message);
+    });
+}
+
+function exportTxt() {
+    if (translationResults.length === 0) {
+        showError('没有可导出的翻译结果');
+        return;
+    }
+    
+    let content = `翻译结果 - ${new Date().toLocaleString()}\n\n`;
+    
+    translationResults.forEach((result, index) => {
+        content += `【段落 ${index + 1}】\n`;
+        content += `原文：${result.source}\n`;
+        content += `译文：${result.target}\n`;
+        if (result.isMemoryMatch) {
+            content += `[记忆匹配]\n`;
+        }
+        content += `\n`;
+    });
+    
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    saveAs(blob, `翻译结果_${new Date().toLocaleDateString()}.txt`);
+    showError('TXT导出成功', 'success');
+}
+
+function showError(message, type = 'error') {
+    const toast = document.getElementById('errorToast');
+    const msgEl = document.getElementById('errorMessage');
+    
+    msgEl.textContent = message;
+    
+    if (type === 'success') {
+        toast.style.background = '#4caf50';
+    } else if (type === 'info') {
+        toast.style.background = '#2196f3';
+    } else {
+        toast.style.background = '#f44336';
+    }
+    
+    toast.style.display = 'flex';
+    
+    setTimeout(() => {
+        toast.style.display = 'none';
+    }, 3000);
+}
